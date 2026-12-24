@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<canvas id="c" style="width:100%;max-width:600px;touch-action:none;cursor:grab" role="img" aria-label="Spinning wheel on an arm, balanced on a stand"></canvas>
+<p>Drag the wheel to pull on it.</p>
+<p><label>Spin <input id="spin" type="range" min="0" max="25" step="0.1" value="20"></label> <span id="spinOut"></span></p>
+<p><label>Weight <input id="weight" type="range" min="0" max="10" step="0.1" value="5"></label></p>
+<p><label><input id="friction" type="checkbox"> Friction (spin slowly runs down)</label></p>
+<p><button id="reset">Reset</button></p>
+<p id="info"></p>
+<p>Gravity tries to tip the wheel over. On a spinning wheel, that twist turns the axle sideways instead of down, so it circles the stand. This is called precession. Less spin or more weight makes it circle faster. With no spin, it just falls.</p>
+<script>
+const $ = id => document.getElementById(id), cv = $('c'), g = cv.getContext('2d');
+const add = (a, b, k = 1) => a.map((v, i) => v + b[i] * k);
+const mul = (a, k) => a.map(v => v * k);
+const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+const unit = a => mul(a, 1 / Math.hypot(...a));
+
+// I1: inertia about the pivot, I3: inertia about the axle, DAMP: pivot friction
+const I1 = 1, I3 = 0.5, DAMP = 0.1, RIGHT = [1, 0, 0], UP = [0, Math.sin(.35), Math.cos(.35)];
+let n, L, spoke, trail, spin, pull = null;
+
+function reset() {
+  spin = 20; $('spin').value = 20; $('weight').value = 5; $('friction').checked = false;
+  n = [Math.sin(1.1), 0, Math.cos(1.1)];
+  spoke = unit(cross(n, [0, 1, 0]));
+  // start with the steady precession rate, so it circles smoothly
+  const sideways = cross(n, cross([0, 0, 5 / (I3 * spin)], n));
+  L = add(mul(n, I3 * spin), sideways, I1);
+  trail = [];
+}
+function setSpin(s) { L = add(L, n, I3 * (s - spin)); spin = s; }
+
+function force() {
+  const f = [0, 0, -$('weight').value];
+  return pull ? add(add(f, RIGHT, pull[0]), UP, pull[1]) : f;
+}
+function rates(n, L, F) {
+  const along = mul(n, dot(L, n)), across = add(L, along, -1);
+  return [cross(mul(across, 1 / I1), n), add(cross(n, F), across, -DAMP)];
+}
+function step(dt) {
+  if ($('friction').checked) { setSpin(spin * Math.exp(-dt / 25)); $('spin').value = spin; }
+  const F = force(), a = rates(n, L, F);
+  const b = rates(add(n, a[0], dt / 2), add(L, a[1], dt / 2), F);
+  n = unit(add(n, b[0], dt)); L = add(L, b[1], dt);
+  L = add(L, n, I3 * spin - dot(L, n));
+  spoke = add(spoke, cross(n, spoke), spin * dt);
+  spoke = unit(add(spoke, n, -dot(spoke, n)));
+}
+
+let S;
+const px = p => [cv.width / 2 + dot(p, RIGHT) * S, cv.height * .52 - dot(p, UP) * S];
+function line(pts, w = 1) {
+  g.lineWidth = w * S / 150; g.beginPath();
+  pts.forEach(p => g.lineTo(...px(p))); g.stroke();
+}
+function arrow(from, dir, text) {
+  const len = Math.hypot(...dir); if (len < .05) return;
+  const to = add(from, dir), [x, y] = px(to), [x0, y0] = px(from), t = Math.atan2(y - y0, x - x0), h = S * .07;
+  line([from, to], 2);
+  g.beginPath(); g.moveTo(x, y);
+  g.lineTo(x - h * Math.cos(t - .4), y - h * Math.sin(t - .4));
+  g.lineTo(x - h * Math.cos(t + .4), y - h * Math.sin(t + .4)); g.fill();
+  g.textAlign = x < x0 ? 'right' : 'left';
+  g.fillText(text, x + (x < x0 ? -1 : 1) * S * .04, y + (y > y0 ? S * .1 : -S * .03));
+}
+function draw() {
+  const w = Math.round(cv.clientWidth * devicePixelRatio);
+  if (cv.width !== w) { cv.width = w; cv.height = w * .8; }
+  S = cv.width / 4.2; g.clearRect(0, 0, cv.width, cv.height);
+  g.font = Math.max(S * .1, 12 * devicePixelRatio) + 'px sans-serif';
+  line([[0, 0, 0], [0, 0, -1.3]], 4); line([[-.4, 0, -1.3], [.4, 0, -1.3]], 4);
+  if (trail.length > 1) { g.setLineDash([S * .03, S * .03]); line(trail); g.setLineDash([]); }
+  const side = cross(n, spoke), rim = a => add(add(n, spoke, .5 * Math.cos(a)), side, .5 * Math.sin(a));
+  line([[0, 0, 0], mul(n, 1.15)], 3);
+  line(Array.from({length: 49}, (_, i) => rim(i * Math.PI / 24)), 6);
+  for (let i = 0; i < 4; i++) line([n, rim(i * Math.PI / 2)], i ? 1 : 4);
+  arrow(mul(n, 1.15), mul(n, spin / 40), 'spin');
+  arrow(n, [0, 0, -$('weight').value / 10], 'weight');
+  if (pull) arrow(n, add(mul(RIGHT, pull[0] / 10), UP, pull[1] / 10), 'your pull');
+}
+
+let last = 0, tick = 0;
+function frame(now) {
+  const dt = Math.min((now - last) / 1000, .05); last = now;
+  for (let i = 0; i < 20; i++) step(dt / 20);
+  trail.push(n); if (trail.length > 400) trail.shift();
+  draw();
+  if (tick++ % 15 === 0) {
+    $('spinOut').textContent = Math.round(spin * 9.55) + ' rpm';
+    const W = +$('weight').value;
+    $('info').textContent = spin < 6 ? 'Too little spin to hold it up.' : W < .1 ? 'No weight: the axle keeps pointing the same way.' :
+      'One full circle takes about ' + (2 * Math.PI * I3 * spin / W).toFixed(1) + ' seconds.';
+  }
+  requestAnimationFrame(frame);
+}
+
+function setPull(e) {
+  const r = cv.getBoundingClientRect(), k = cv.width / r.width, [x, y] = px(n);
+  const dx = ((e.clientX - r.left) * k - x) / S * 8, dy = (y - (e.clientY - r.top) * k) / S * 8;
+  const m = Math.min(1, 10 / (Math.hypot(dx, dy) || 1));
+  pull = [dx * m, dy * m];
+}
+cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); setPull(e); };
+cv.onpointermove = e => { if (pull) setPull(e); };
+cv.onpointerup = cv.onpointercancel = () => pull = null;
+$('spin').oninput = e => setSpin(+e.target.value);
+$('reset').onclick = reset;
+reset(); requestAnimationFrame(frame);
+</script>
+</html>
